@@ -34,6 +34,8 @@ import java.util.Collections;
 import java.util.Comparator;
 
 public class NspSettingsActivity extends Activity {
+    public static final String EXTRA_LAUNCH_GAME =
+        "org.nx2a.extra.LAUNCH_GAME";
     private static final int REQUEST_STORAGE_SETTINGS = 42;
     private static final int REQUEST_STORAGE_PERMISSION = 43;
 
@@ -531,6 +533,19 @@ public class NspSettingsActivity extends Activity {
             Toast.makeText(this,
                 "NSP configuration saved",
                 Toast.LENGTH_LONG).show();
+
+            // Only restart the game when settings were opened
+            // automatically during the first launch.
+            if (getIntent().getBooleanExtra(
+                    EXTRA_LAUNCH_GAME, false)) {
+
+                Intent game = new Intent(
+                    this,
+                    GameActivity.class
+                );
+
+                startActivity(game);
+            }
 
             finish();
 

@@ -772,7 +772,7 @@ class Port:
             adb.push_tree(self.patched, f'{dev}/mods')
             if container_mode:
                 remote_base = f'{dev}/container/base{Path(self.container_base).suffix.lower()}'
-                remote_keys = f'{dev}/container/prod.keys'
+                remote_keys = f'{dev}/prod.keys'
                 adb.push_file(self.container_base, remote_base)
                 if self.container_update:
                     if Path(self.container_update).resolve() == Path(self.container_base).resolve():
@@ -1328,7 +1328,7 @@ class Port:
                     update_name = f'container/update{update.suffix.lower()}'
                     container_files[update_name] = update
             else: update_name = None
-            keys_name = 'container/prod.keys'
+            keys_name = 'prod.keys'
             container_files[keys_name] = self.container_keys
             container_meta = dict(base=base_name, update=update_name, keys=keys_name, merged=merged_container,
                                   base_name=base.name, update_name=Path(self.container_update).name if self.container_update else None,

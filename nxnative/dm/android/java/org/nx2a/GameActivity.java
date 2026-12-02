@@ -10,7 +10,6 @@ public class GameActivity extends NativeActivity {
     private final GameKeyboard keyboard = new GameKeyboard(this);
 
 @Override
-@Override
 protected void onCreate(Bundle state) {
     super.onCreate(state);
 

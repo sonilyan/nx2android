@@ -42,6 +42,8 @@
 #include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
+#include "../host/dm_romfs.h"
+#include <dirent.h>
 
 void front_run(void (*guest)(void)) { guest(); }
 void *front_metal_layer(void) { return NULL; }
@@ -1486,6 +1488,216 @@ static void env_file(const char *path) {   // KEY=VALUE per line (# comments): s
     }
     fclose(f);
 }
+#define NSP_CFG_PATH_MAX 4096
+#define NSP_CFG_MAX_DLC 32
+#define NSP_CFG_MAX_INDEX 256
+
+static char *nsp_trim(char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    char *e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' ||
+                     e[-1] == '\r' || e[-1] == '\n'))
+        *--e = 0;
+    return s;
+}
+
+static int nsp_resolve_file(const char *path, char *out, size_t out_n) {
+    struct stat st;
+    if (!path || !*path || !realpath(path, out) ||
+        stat(out, &st) || !S_ISREG(st.st_mode)) {
+        LOG("[RED] NSP config: file does not exist or is not a regular file: %s",
+            path ? path : "");
+        return -1;
+    }
+    if (strlen(out) >= out_n) return -1;
+    return 0;
+}
+
+// Read the per-APK NSP configuration. A missing or incomplete configuration
+// creates a template and deliberately stops before starting the host.
+static int nsp_config_load(const char *config_path) {
+    char base[NSP_CFG_PATH_MAX] = "";
+    char update[NSP_CFG_PATH_MAX] = "";
+    char dlcs[NSP_CFG_MAX_DLC][NSP_CFG_PATH_MAX];
+    int ndlc = 0;
+
+    FILE *f = fopen(config_path, "r");
+    if (!f) {
+        if (errno != ENOENT) {
+            LOG("[RED] NSP config: cannot open %s: %s",
+                config_path, strerror(errno));
+            return -1;
+        }
+
+        f = fopen(config_path, "w");
+        if (!f) {
+            LOG("[RED] NSP config: cannot create %s: %s",
+                config_path, strerror(errno));
+            return -1;
+        }
+
+        fputs(
+            "# NSP configuration for this APK\n"
+            "# Use absolute filesystem paths. Do not use content:// URIs.\n"
+            "# Base is required. Update is optional.\n"
+            "# Repeat DLC= for every separate DLC NSP.\n"
+            "\n"
+            "BASE=\n"
+            "UPDATE=\n"
+            "DLC=\n",
+            f
+        );
+        fclose(f);
+
+        LOG("[NSP] Created %s. Fill in BASE/UPDATE/DLC and restart.",
+            config_path);
+        return -1;
+    }
+
+    char line[NSP_CFG_PATH_MAX + 32];
+    int have_base = 0, have_update = 0;
+
+    while (fgets(line, sizeof line, f)) {
+        char *s = nsp_trim(line);
+        if (!*s || *s == '#') continue;
+
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = 0;
+
+        char *key = nsp_trim(s);
+        char *value = nsp_trim(eq + 1);
+
+        if (!strcmp(key, "BASE")) {
+            if (have_base++) {
+                LOG("[RED] NSP config: BASE must appear only once");
+                fclose(f);
+                return -1;
+            }
+            snprintf(base, sizeof base, "%s", value);
+        } else if (!strcmp(key, "UPDATE")) {
+            if (have_update++) {
+                LOG("[RED] NSP config: UPDATE must appear only once");
+                fclose(f);
+                return -1;
+            }
+            snprintf(update, sizeof update, "%s", value);
+        } else if (!strcmp(key, "DLC")) {
+            if (!*value) continue;
+            if (ndlc >= NSP_CFG_MAX_DLC) {
+                LOG("[RED] NSP config: too many DLC entries (maximum %d)",
+                    NSP_CFG_MAX_DLC);
+                fclose(f);
+                return -1;
+            }
+            snprintf(dlcs[ndlc++], sizeof dlcs[0], "%s", value);
+        }
+    }
+    fclose(f);
+
+    if (!*base) {
+        LOG("[RED] NSP config: BASE is empty. Fill in %s and restart.",
+            config_path);
+        return -1;
+    }
+
+    char resolved_base[NSP_CFG_PATH_MAX];
+    char resolved_update[NSP_CFG_PATH_MAX];
+
+    if (nsp_resolve_file(base, resolved_base, sizeof resolved_base))
+        return -1;
+
+    if (*update &&
+        nsp_resolve_file(update, resolved_update, sizeof resolved_update))
+        return -1;
+
+    setenv("DM_ROMFS_CONTAINER", resolved_base, 1);
+
+    if (*update)
+        setenv("DM_ROMFS_UPDATE", resolved_update, 1);
+    else
+        unsetenv("DM_ROMFS_UPDATE");
+
+    LOG("[NSP] Base: %s", resolved_base);
+    LOG("[NSP] Update: %s", *update ? resolved_update : "(none)");
+
+    // Build the existing DM_AOC_DIR/<index>.nsp layout using symlinks.
+    // The actual DLC files remain untouched at their original locations.
+    char aoc_dir[NSP_CFG_PATH_MAX];
+    snprintf(aoc_dir, sizeof aoc_dir, "%s/nsp_dlc", g_root);
+
+    if (mkdir(aoc_dir, 0777) && errno != EEXIST) {
+        LOG("[RED] NSP config: cannot create DLC directory %s: %s",
+            aoc_dir, strerror(errno));
+        return -1;
+    }
+
+    // Remove stale mappings from the previous configuration.
+    DIR *dir = opendir(aoc_dir);
+    if (!dir) {
+        LOG("[RED] NSP config: cannot open DLC directory %s", aoc_dir);
+        return -1;
+    }
+
+    struct dirent *de;
+    while ((de = readdir(dir))) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
+        char old[NSP_CFG_PATH_MAX];
+        if (snprintf(old, sizeof old, "%s/%s", aoc_dir, de->d_name)
+                < (int)sizeof old)
+            unlink(old);
+    }
+    closedir(dir);
+
+    for (int i = 0; i < ndlc; i++) {
+        char resolved[NSP_CFG_PATH_MAX];
+        if (nsp_resolve_file(dlcs[i], resolved, sizeof resolved))
+            return -1;
+
+        int indices[NSP_CFG_MAX_INDEX];
+        char err[256] = "";
+
+        int count = romfs_bundled_dlc(
+            resolved, getenv("DM_PROD_KEYS"),
+            indices, NSP_CFG_MAX_INDEX, err, sizeof err
+        );
+
+        if (count < 0) {
+            LOG("[RED] NSP config: cannot read DLC metadata from %s: %s",
+                resolved, err);
+            return -1;
+        }
+
+        if (!count) {
+            LOG("[RED] NSP config: no DLC content found in %s", resolved);
+            return -1;
+        }
+
+        for (int j = 0; j < count; j++) {
+            char link[NSP_CFG_PATH_MAX];
+
+            if (snprintf(link, sizeof link, "%s/%d.nsp",
+                         aoc_dir, indices[j]) >= (int)sizeof link) {
+                LOG("[RED] NSP config: DLC path is too long");
+                return -1;
+            }
+
+            if (symlink(resolved, link)) {
+                LOG("[RED] NSP config: cannot map DLC index %d: %s",
+                    indices[j], strerror(errno));
+                return -1;
+            }
+
+            LOG("[NSP] DLC index %d: %s", indices[j], resolved);
+        }
+    }
+
+    setenv("DM_AOC_DIR", aoc_dir, 1);
+    LOG("[NSP] Configuration loaded: base, update and %d DLC files",
+        ndlc);
+    return 0;
+}
 
 static void select_game_language(JNIEnv *env) {
     const char *setting = getenv("DM_LANG");
@@ -1586,6 +1798,12 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     snprintf(p, sizeof p, "%s/temp", act->internalDataPath); mkdir(p, 0700); setenv("DM_TEMP", p, 0);
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
+
+    snprintf(p, sizeof p, "%s/nsp.conf", g_root);
+    if (nsp_config_load(p)) {
+        g_quit = 1;
+        return;
+    }
     select_game_language(env);
     { const char *e = getenv("DM_MENU_BUTTON"); if (e && *e && !atoi(e)) { atomic_store(&g_menu_btn, 0); LOG("[overlay] DM_MENU_BUTTON=0: no menu button (Back opens the menu)"); } }
 #ifdef DM_RELEASE

@@ -1220,7 +1220,20 @@ class Port:
         PROG.end(f'{self.apk_path.name}, {self.apk_path.stat().st_size / 2**20:.1f} MB')
 
     def external_activity(self):
-        javac = shutil.which('javac')
+        javac = toolchain.find_javac()
+        sdk = toolchain.find_android_sdk(self.cfg)
+
+        if not javac:
+            raise BuildError(
+                'Java compiler javac not found; install a JDK and set JAVA_HOME or add its bin folder to PATH'
+            )
+
+        if not sdk:
+            raise BuildError(
+                'Android SDK platform/build-tools not found; set Setup → Android SDK folder to the SDK root'
+            )
+
+        _, platform, d8 = sdk
         roots = toolchain._sdk_roots()
         platforms = [p for root in roots for p in (root / 'platforms').glob('android-*/android.jar')]
         d8s = [p for root in roots for p in (root / 'build-tools').glob('*/d8' + ('.bat' if os.name == 'nt' else ''))]

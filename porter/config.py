@@ -8,6 +8,7 @@ KEYS = {
     'keys': 'path of prod.keys',
     'firmware': "folder of the console's system content files (.nca; a firmware dump's NAND SYSTEM Contents/registered), for games that read system data",
     'ndk': 'Android NDK folder (r27c)',
+    'sdk': 'Android SDK folder (platforms and build-tools)',
     'dotnet': 'dotnet executable (.NET SDK 10)',
     'adb': 'adb executable (platform-tools)',
     'out': 'folder for the APK and data pack (empty = the game folder)',

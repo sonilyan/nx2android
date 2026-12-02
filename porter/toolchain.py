@@ -32,12 +32,47 @@ class Check:
     def as_dict(self): return dict(self.__dict__)
 
 
-def _sdk_roots():   # Android SDK folders that may hold ndk/<version> and platform-tools
-    out = [os.environ.get(k) for k in ('ANDROID_HOME', 'ANDROID_SDK_ROOT')]
-    if os.name == 'nt': out.append(os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Android', 'Sdk'))
-    elif sys.platform == 'darwin': out.append(os.path.expanduser('~/Library/Android/sdk'))
-    else: out.append(os.path.expanduser('~/Android/Sdk'))
-    return [Path(p) for p in out if p]
+def _sdk_roots(cfg=None):
+    cfg = cfg if cfg is not None else config.load()
+    out = [cfg.get('sdk'), *[os.environ.get(k) for k in ('ANDROID_HOME', 'ANDROID_SDK_ROOT')]]
+    if os.name == 'nt':
+        out.append(os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Android', 'Sdk'))
+    elif sys.platform == 'darwin':
+        out.append(os.path.expanduser('~/Library/Android/sdk'))
+    else:
+        out.append(os.path.expanduser('~/Android/Sdk'))
+    return list(dict.fromkeys(Path(p).expanduser() for p in out if p))
+
+
+def find_android_sdk(cfg=None):
+    """Return (SDK root, android.jar, d8) from one SDK installation."""
+    def version(p):
+        return tuple(int(x) for x in re.findall(r'\d+', p.parent.name))
+
+    for root in _sdk_roots(cfg):
+        platforms = list((root / 'platforms').glob('android-*/android.jar'))
+        d8s = list((root / 'build-tools').glob(
+            '*/d8' + ('.bat' if os.name == 'nt' else '')
+        ))
+        if platforms and d8s:
+            return root, max(platforms, key=version), max(d8s, key=version)
+
+    return None
+
+
+def find_javac():
+    """Find javac from PATH or JAVA_HOME."""
+    cands = [shutil.which('javac')]
+
+    if os.environ.get('JAVA_HOME'):
+        cands.append(str(
+            Path(os.environ['JAVA_HOME']) / 'bin' / f'javac{EXE}'
+        ))
+
+    return next(
+        (Path(p) for p in cands if p and Path(p).is_file()),
+        None
+    )
 
 
 def ndk_revision(d):   # Pkg.Revision from an NDK folder's source.properties, None when it is not an NDK
@@ -53,7 +88,13 @@ def find_ndk(cfg=None):
     given = [cfg.get('ndk'), os.environ.get('ANDROID_NDK_HOME'), os.environ.get('ANDROID_NDK_ROOT')]
     for d in filter(None, given):   # an explicit choice is taken as it is, even when it is not r27c (the check says so)
         if ndk_revision(d): return Path(d), ndk_revision(d)
-    found = [Path(p) for t in (LOCAL_TOOLS, player_tools()) for p in glob.glob(str(t / 'android-ndk-*'))] + [p for r in _sdk_roots() for p in sorted((r / 'ndk').glob('*'))] + [r / 'ndk-bundle' for r in _sdk_roots()]
+    roots = _sdk_roots(cfg)
+    found = (
+        [Path(p) for t in (LOCAL_TOOLS, player_tools())
+         for p in glob.glob(str(t / 'android-ndk-*'))]
+        + [p for r in roots for p in sorted((r / 'ndk').glob('*'))]
+        + [r / 'ndk-bundle' for r in roots]
+    )
     found = [(d, ndk_revision(d)) for d in found if ndk_revision(d)]
     if not found: return None, None
     return next((x for x in found if x[1] == NDK_REVISION), found[-1])
@@ -98,7 +139,7 @@ def find_turnip(cfg=None):
 
 def find_adb(cfg=None):
     cfg = cfg if cfg is not None else config.load()
-    for c in [cfg.get('adb'), shutil.which('adb'), *[str(r / 'platform-tools' / f'adb{EXE}') for r in _sdk_roots()], str(LOCAL_TOOLS / 'platform-tools' / f'adb{EXE}'), str(player_tools() / 'platform-tools' / f'adb{EXE}')]:
+    for c in [cfg.get('adb'), shutil.which('adb'), *[str(r / 'platform-tools' / f'adb{EXE}') for r in _sdk_roots(cfg)], str(LOCAL_TOOLS / 'platform-tools' / f'adb{EXE}'), str(player_tools() / 'platform-tools' / f'adb{EXE}')]:
         if c and Path(c).is_file(): return Path(c)
     return None
 
@@ -149,6 +190,23 @@ def checks(cfg=None, keys=None):
     if not ndk: out.append(Check('Android NDK', False, 'not found', fix=f'Download missing tools, or install NDK {NDK_RELEASE} (developer.android.com/ndk/downloads) and set its folder'))
     else: out.append(Check('Android NDK', rev == NDK_REVISION, f'{rev} at {ndk}' + ('' if rev == NDK_REVISION else f': the host is built with {NDK_RELEASE} ({NDK_REVISION}); others are untested'),
                            required=rev.split('.')[0] == NDK_REVISION.split('.')[0], path=str(ndk), fix='' if rev == NDK_REVISION else f'install NDK {NDK_RELEASE}'))
+    sdk = find_android_sdk(cfg)
+    out.append(Check(
+        'Android SDK',
+        bool(sdk),
+        str(sdk[0]) if sdk else 'not found: configure Android SDK folder',
+        path=str(sdk[0]) if sdk else '',
+        fix='' if sdk else 'Set Setup → Android SDK folder to the SDK root containing platforms/ and build-tools/'
+    ))
+
+    javac = find_javac()
+    out.append(Check(
+        'Java compiler',
+        bool(javac),
+        str(javac) if javac else 'javac not found',
+        path=str(javac) if javac else '',
+        fix='' if javac else 'Install a JDK and set JAVA_HOME or add its bin folder to PATH'
+    ))    
     dn = find_dotnet(cfg)
     sdks = dotnet_sdks(dn) if dn else []
     good = [s for s in sdks if int(s.split('.')[0]) >= DOTNET_MAJOR]

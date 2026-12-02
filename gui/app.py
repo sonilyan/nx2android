@@ -356,7 +356,8 @@ class PortTab(QWidget):
 
 # ---------------- Setup ----------------
 class SetupTab(QWidget):
-    FIELDS = [('keys', 'prod.keys', 'file'), ('ndk', 'Android NDK folder', 'dir'), ('dotnet', 'dotnet', 'file'), ('adb', 'adb', 'file'),
+    FIELDS = [('keys', 'prod.keys', 'file'), ('ndk', 'Android NDK folder', 'dir'), ('sdk', 'Android SDK folder', 'dir'),
+              ('dotnet', 'dotnet', 'file'), ('adb', 'adb', 'file'),
               ('out', 'Default output folder', 'dir'), ('device', 'Device (adb serial)', 'text')]
 
     def __init__(self, win):
@@ -380,7 +381,14 @@ class SetupTab(QWidget):
         s = QGroupBox('Settings'); f = QFormLayout(s); self.edits = {}
         for key, label, kind in self.FIELDS:
             e = QLineEdit(); self.edits[key] = e
-            e.setPlaceholderText({'ndk': 'found automatically', 'dotnet': 'found automatically', 'adb': 'found automatically', 'out': 'the game folder', 'device': 'the only connected device'}.get(key, ''))
+            e.setPlaceholderText({
+                'ndk': 'found automatically',
+                'sdk': 'found automatically',
+                'dotnet': 'found automatically',
+                'adb': 'found automatically',
+                'out': 'the game folder',
+                'device': 'the only connected device'
+            }.get(key, ''))
             f.addRow(label, e if kind == 'text' else path_row(e, lambda _=False, k=key, kd=kind: self.pick(k, kd)))
         row = QHBoxLayout(); save = QPushButton('Save and check'); save.clicked.connect(self.save); row.addStretch(1); row.addWidget(save)
         f.addRow('', row)

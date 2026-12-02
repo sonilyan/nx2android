@@ -47,7 +47,102 @@ struct romfs_cont {
     char err[256];
     pthread_mutex_t lock;
 };
+// ---------- standalone DLC path registry ----------
 
+typedef struct dlc_path_entry {
+    int index;
+    char *path;
+    struct dlc_path_entry *next;
+} dlc_path_entry;
+
+static dlc_path_entry *g_dlc_paths;
+static pthread_mutex_t g_dlc_paths_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int romfs_dlc_register(int index, const char *path) {
+    if (index < 0 || index > 0xFFF || !path || !*path) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    char *copy = strdup(path);
+    if (!copy)
+        return -1;
+
+    pthread_mutex_lock(&g_dlc_paths_lock);
+
+    for (dlc_path_entry *p = g_dlc_paths; p; p = p->next) {
+        if (p->index == index) {
+            int same = !strcmp(p->path, path);
+            pthread_mutex_unlock(&g_dlc_paths_lock);
+            free(copy);
+
+            if (same)
+                return 0;
+
+            errno = EEXIST;
+            return -1;
+        }
+    }
+
+    dlc_path_entry *entry = calloc(1, sizeof *entry);
+    if (!entry) {
+        pthread_mutex_unlock(&g_dlc_paths_lock);
+        free(copy);
+        return -1;
+    }
+
+    entry->index = index;
+    entry->path = copy;
+    entry->next = g_dlc_paths;
+    g_dlc_paths = entry;
+
+    pthread_mutex_unlock(&g_dlc_paths_lock);
+    return 0;
+}
+
+int romfs_dlc_lookup(int index, char *path, size_t path_n) {
+    if (index < 0 || !path || !path_n) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    pthread_mutex_lock(&g_dlc_paths_lock);
+
+    for (dlc_path_entry *p = g_dlc_paths; p; p = p->next) {
+        if (p->index != index)
+            continue;
+
+        size_t len = strlen(p->path);
+        if (len + 1 > path_n) {
+            pthread_mutex_unlock(&g_dlc_paths_lock);
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+
+        memcpy(path, p->path, len + 1);
+        pthread_mutex_unlock(&g_dlc_paths_lock);
+        return 1;
+    }
+
+    pthread_mutex_unlock(&g_dlc_paths_lock);
+    return 0;
+}
+
+void romfs_dlc_clear(void) {
+    pthread_mutex_lock(&g_dlc_paths_lock);
+
+    dlc_path_entry *p = g_dlc_paths;
+    g_dlc_paths = NULL;
+
+    while (p) {
+        dlc_path_entry *next = p->next;
+        free(p->path);
+        free(p);
+        p = next;
+    }
+
+    pthread_mutex_unlock(&g_dlc_paths_lock);
+}
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 static void wr64be(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[7 - i] = (uint8_t)(v >> (8 * i)); }

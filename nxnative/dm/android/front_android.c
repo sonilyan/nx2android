@@ -1754,38 +1754,15 @@ char resolved_update[NSP_CFG_PATH_MAX];
 
     LOG("[NSP] Base: %s", resolved_base);
     LOG("[NSP] Update: %s", *update ? resolved_update : "(none)");
+    // Register standalone DLC NSP files in memory.
+    // No symlinks, mapping files, or extracted DLC directories are needed.
 
-    // Build the existing DM_AOC_DIR/<index>.nsp layout using symlinks.
-    // The actual DLC files remain untouched at their original locations.
-    char aoc_dir[NSP_CFG_PATH_MAX];
-    snprintf(aoc_dir, sizeof aoc_dir, "%s/nsp_dlc", g_root);
-
-    if (mkdir(aoc_dir, 0777) && errno != EEXIST) {
-        LOG("[RED] NSP config: cannot create DLC directory %s: %s",
-            aoc_dir, strerror(errno));
-        return -1;
-    }
-
-    // Remove stale mappings from the previous configuration.
-    DIR *dir = opendir(aoc_dir);
-    if (!dir) {
-        LOG("[RED] NSP config: cannot open DLC directory %s", aoc_dir);
-        return -1;
-    }
-
-    struct dirent *de;
-    while ((de = readdir(dir))) {
-        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
-            continue;
-        char old[NSP_CFG_PATH_MAX];
-        if (snprintf(old, sizeof old, "%s/%s", aoc_dir, de->d_name)
-                < (int)sizeof old)
-            unlink(old);
-    }
-    closedir(dir);
+    romfs_dlc_clear();
+    unsetenv("DM_AOC_DIR");
 
     for (int i = 0; i < ndlc; i++) {
         char resolved[NSP_CFG_PATH_MAX];
+
         if (nsp_resolve_file(dlcs[i], resolved, sizeof resolved))
             return -1;
 
@@ -1793,8 +1770,12 @@ char resolved_update[NSP_CFG_PATH_MAX];
         char err[256] = "";
 
         int count = romfs_bundled_dlc(
-            resolved, getenv("DM_PROD_KEYS"),
-            indices, NSP_CFG_MAX_INDEX, err, sizeof err
+            resolved,
+            getenv("DM_PROD_KEYS"),
+            indices,
+            NSP_CFG_MAX_INDEX,
+            err,
+            sizeof err
         );
 
         if (count < 0) {
@@ -1804,30 +1785,23 @@ char resolved_update[NSP_CFG_PATH_MAX];
         }
 
         if (!count) {
-            LOG("[RED] NSP config: no DLC content found in %s", resolved);
+            LOG("[RED] NSP config: no DLC content found in %s",
+                resolved);
             return -1;
         }
 
         for (int j = 0; j < count; j++) {
-            char link[NSP_CFG_PATH_MAX];
-
-            if (snprintf(link, sizeof link, "%s/%d.nsp",
-                         aoc_dir, indices[j]) >= (int)sizeof link) {
-                LOG("[RED] NSP config: DLC path is too long");
+            if (romfs_dlc_register(indices[j], resolved)) {
+                LOG("[RED] NSP config: cannot register DLC index %d from %s: %s",
+                    indices[j], resolved, strerror(errno));
                 return -1;
             }
 
-            if (symlink(resolved, link)) {
-                LOG("[RED] NSP config: cannot map DLC index %d: %s",
-                    indices[j], strerror(errno));
-                return -1;
-            }
-
-            LOG("[NSP] DLC index %d: %s", indices[j], resolved);
+            LOG("[NSP] DLC index %d: %s",
+                indices[j], resolved);
         }
     }
 
-    setenv("DM_AOC_DIR", aoc_dir, 1);
     LOG("[NSP] Configuration loaded: base, update and %d DLC files",
         ndlc);
     return 0;

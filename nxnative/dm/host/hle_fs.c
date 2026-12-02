@@ -544,45 +544,171 @@ static size_t cont_work_size(romfs_cont *c) {   // the same answer as romfs_work
     romfs_close_container(c);
     return 4 * romfs_buckets(nd) + db + 4 * romfs_buckets(nf) + fb;
 }
-static size_t aoc_work_size(int index) {   // an extracted folder, the player's DLC NSP, or the DLC NCAs of an integrated container
-    char dir[1024], err[256]; int cont = 0;
-    if (aoc_dir(dir, sizeof dir, index, &cont)) {
-        if (!cont) return romfs_work_size(dir);
-        romfs_cont *c = romfs_open_view(dir, NULL, getenv("DM_PROD_KEYS"), err, sizeof err);
+static size_t aoc_work_size(int index) {
+    char path[4096], dir[1024], err[256];
+    int cont = 0;
+
+    // Standalone DLC NSP: open the original container directly.
+    int mapped = romfs_dlc_lookup(index, path, sizeof path);
+
+    if (mapped > 0) {
+        romfs_cont *c = romfs_open_dlc(
+            path,
+            getenv("DM_PROD_KEYS"),
+            index,
+            err,
+            sizeof err
+        );
+
         return c ? cont_work_size(c) : 0x1000;
     }
-    const char *base = getenv("DM_ROMFS_CONTAINER");
-    if (base && *base) {
-        romfs_cont *c = romfs_open_dlc(base, getenv("DM_PROD_KEYS"), index, err, sizeof err);
-        if (c) return cont_work_size(c);
+
+    if (mapped < 0)
+        return 0x1000;
+
+    // Legacy extracted directory or NSP layout.
+    if (aoc_dir(dir, sizeof dir, index, &cont)) {
+        if (!cont)
+            return romfs_work_size(dir);
+
+        romfs_cont *c = romfs_open_dlc(
+            dir,
+            getenv("DM_PROD_KEYS"),
+            index,
+            err,
+            sizeof err
+        );
+
+        return c ? cont_work_size(c) : 0x1000;
     }
-    return 0x1000;   // an index the host does not have: the earlier minimum; the mount then fails
+
+    // DLC already integrated into the base container.
+    const char *base = getenv("DM_ROMFS_CONTAINER");
+
+    if (base && *base) {
+        romfs_cont *c = romfs_open_dlc(
+            base,
+            getenv("DM_PROD_KEYS"),
+            index,
+            err,
+            sizeof err
+        );
+
+        if (c)
+            return cont_work_size(c);
+    }
+
+    return 0x1000;
 }
 HLE_FORCE("_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmi", "fsp-srv; add-on content reads the host directory directly, the cache is the size of its RomFS file table", Result, h_fs_QueryAocCache, size_t *out, int index) {
     *out = aoc_work_size(index);
     return RES_OK;
 }
-HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm", "fsp-srv; add-on content → DM_AOC_DIR/<index> or <index>.nsp (read-only)", Result, h_fs_MountAoc, const char *name, int index, void *cache, size_t sz) {
-    (void)cache; (void)sz; char dir[1024]; int cont = 0;
-    if (!aoc_dir(dir, sizeof dir, index, &cont)) {
-        const char *base = getenv("DM_ROMFS_CONTAINER");
-        if (base && *base) {   // the base container may carry the add-on content itself (an integrated XCI): its own RomFS, read-only
-            char err[256];
-            romfs_cont *c = romfs_open_dlc(base, getenv("DM_PROD_KEYS"), index, err, sizeof err);
-            if (c) return mount_container(name, c);
-            LOG("fs mount add-on content %s: index %d is not in DM_AOC_DIR nor bundled in %s: %s", name, index, base, err);
-            return RES_TARGET_NOT_FOUND;
-        }
-        LOG("fs mount add-on content %s: index %d does not exist (DM_AOC_DIR=%s)", name, index, getenv("DM_AOC_DIR") ? getenv("DM_AOC_DIR") : "unset");
-        return RES_TARGET_NOT_FOUND;
-    }
-    if (cont) {
+HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm",
+    "fsp-srv; add-on content reads the registered DLC NSP or integrated base container",
+    Result, h_fs_MountAoc,
+    const char *name, int index, void *cache, size_t sz) {
+
+    (void)cache;
+    (void)sz;
+
+    char path[4096];
+
+    // 1. Standalone DLC NSP: use the in-memory index-to-path registry.
+    int mapped = romfs_dlc_lookup(index, path, sizeof path);
+
+    if (mapped > 0) {
         char err[256];
-        romfs_cont *c = romfs_open_view(dir, NULL, getenv("DM_PROD_KEYS"), err, sizeof err);
-        if (!c) { LOG("[RED] fs mount add-on content %s: cannot read %s: %s", name, dir, err); return RES_FAIL; }
+
+        romfs_cont *c = romfs_open_dlc(
+            path,
+            getenv("DM_PROD_KEYS"),
+            index,
+            err,
+            sizeof err
+        );
+
+        if (!c) {
+            LOG("[RED] fs mount add-on content %s: "
+                "cannot open DLC index %d from %s: %s",
+                name, index, path, err);
+            return RES_FAIL;
+        }
+
+        LOG("[NSP] Mount DLC index %d directly from %s",
+            index, path);
+
         return mount_container(name, c);
     }
-    return mount(name, dir, 1);   // mount_ex logs it
+
+    if (mapped < 0) {
+        LOG("[RED] fs mount add-on content %s: "
+            "cannot resolve DLC index %d",
+            name, index);
+        return RES_FAIL;
+    }
+
+    // 2. Legacy extracted directory or NSP layout.
+    char dir[1024];
+    int cont = 0;
+
+    if (aoc_dir(dir, sizeof dir, index, &cont)) {
+        if (cont) {
+            char err[256];
+
+            romfs_cont *c = romfs_open_dlc(
+                dir,
+                getenv("DM_PROD_KEYS"),
+                index,
+                err,
+                sizeof err
+            );
+
+            if (!c) {
+                LOG("[RED] fs mount add-on content %s: "
+                    "cannot read %s: %s",
+                    name, dir, err);
+                return RES_FAIL;
+            }
+
+            return mount_container(name, c);
+        }
+
+        return mount(name, dir, 1);
+    }
+
+    // 3. DLC already integrated into the base container.
+    const char *base = getenv("DM_ROMFS_CONTAINER");
+
+    if (base && *base) {
+        char err[256];
+
+        romfs_cont *c = romfs_open_dlc(
+            base,
+            getenv("DM_PROD_KEYS"),
+            index,
+            err,
+            sizeof err
+        );
+
+        if (c) {
+            LOG("[NSP] Mount integrated DLC index %d from base",
+                index);
+            return mount_container(name, c);
+        }
+
+        LOG("fs mount add-on content %s: "
+            "index %d is not bundled in base %s: %s",
+            name, index, base, err);
+
+        return RES_TARGET_NOT_FOUND;
+    }
+
+    LOG("fs mount add-on content %s: "
+        "index %d does not exist",
+        name, index);
+
+    return RES_TARGET_NOT_FOUND;
 }
 // System data archives are firmware content, which the tool does not ship. DM_SYSDATA=<folder>: the player's own, one RomFS folder per title, <folder>/<16-digit title ID>
 // (porter --firmware extracts the profile's sysdata titles from their firmware dump into the data pack). Without it, 0100000000000802, MiiModel (Mario Kart 8 Deluxe mounts it as

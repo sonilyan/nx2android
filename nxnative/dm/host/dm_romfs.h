@@ -24,6 +24,12 @@ void romfs_close_container(romfs_cont *c);
 int romfs_bundled_dlc(const char *path, const char *keys, int *out, int max, char *err, size_t errn);
 // That add-on content's own RomFS (each DLC NCA holds one); NULL with err set when the container has none with that index.
 romfs_cont *romfs_open_dlc(const char *path, const char *keys, int index, char *err, size_t errn);
+// Runtime registry for standalone DLC NSP files.
+// Returns 0 on success, -1 on error.
+// Lookup returns 1 if found, 0 if not found, -1 on error.
+int romfs_dlc_register(int index, const char *path);
+int romfs_dlc_lookup(int index, char *path, size_t path_n);
+void romfs_dlc_clear(void);
 // 0 = not found; errno-like detail goes to the container's last error (romfs_error).
 uint64_t romfs_path_lookup(romfs_cont *c, const char *path);
 int romfs_node_stat(romfs_cont *c, uint64_t node, int *isdir, uint64_t *size);

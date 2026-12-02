@@ -1491,7 +1491,132 @@ static void env_file(const char *path) {   // KEY=VALUE per line (# comments): s
 #define NSP_CFG_PATH_MAX 4096
 #define NSP_CFG_MAX_DLC 32
 #define NSP_CFG_MAX_INDEX 256
+// Reuse the Android storage permission settings page below.
+static void open_access_page(ANativeActivity *act, int sdk);
 
+// Is path inside one of this APK's private storage directories?
+static int nsp_path_is_app_owned(const char *path, const char *root) {
+    char resolved_path[NSP_CFG_PATH_MAX];
+    char resolved_root[NSP_CFG_PATH_MAX];
+
+    const char *p = realpath(path, resolved_path)
+        ? resolved_path : path;
+
+    const char *r = realpath(root, resolved_root)
+        ? resolved_root : root;
+
+    if (!p || !r || !*r)
+        return 0;
+
+    size_t n = strlen(r);
+
+    return !strncmp(p, r, n) &&
+           (p[n] == '/' || p[n] == '\0');
+}
+
+// Check whether configured NSP paths can be accessed by this APK.
+// Returns 1 when permission is available or not needed, 0 when the
+// permission is missing and the user has been sent to Android Settings.
+static int nsp_storage_accessible(
+    ANativeActivity *act,
+    int sdk,
+    const char *base,
+    const char *update,
+    char dlcs[][NSP_CFG_PATH_MAX],
+    int ndlc
+) {
+    const char *own[] = {
+        g_root,
+        act->internalDataPath
+    };
+
+    int needs_access = 0;
+
+    const char *paths[2 + NSP_CFG_MAX_DLC];
+    int count = 0;
+
+    paths[count++] = base;
+
+    if (update && *update)
+        paths[count++] = update;
+
+    for (int i = 0; i < ndlc; i++)
+        paths[count++] = dlcs[i];
+
+    for (int i = 0; i < count; i++) {
+        int owned = 0;
+
+        for (int j = 0; j < 2; j++) {
+            if (own[j] &&
+                nsp_path_is_app_owned(paths[i], own[j])) {
+                owned = 1;
+                break;
+            }
+        }
+
+        if (!owned) {
+            needs_access = 1;
+            break;
+        }
+    }
+
+    // Files inside this APK's own directories need no special permission.
+    if (!needs_access)
+        return 1;
+
+    JNIEnv *E = act->env;
+    jclass c;
+    jmethodID m;
+    int ok = -1;
+
+    if (sdk >= 30) {
+        c = (*E)->FindClass(E, "android/os/Environment");
+        m = c ? (*E)->GetStaticMethodID(
+            E, c, "isExternalStorageManager", "()Z"
+        ) : NULL;
+
+        if (m)
+            ok = (*E)->CallStaticBooleanMethod(E, c, m) ? 1 : 0;
+    } else {
+        jstring s = (*E)->NewStringUTF(
+            E, "android.permission.READ_EXTERNAL_STORAGE"
+        );
+
+        c = (*E)->GetObjectClass(E, act->clazz);
+
+        m = s && c ? (*E)->GetMethodID(
+            E, c, "checkSelfPermission",
+            "(Ljava/lang/String;)I"
+        ) : NULL;
+
+        if (m)
+            ok = (*E)->CallIntMethod(E, act->clazz, m, s) == 0;
+    }
+
+    if (jx(E))
+        ok = -1;
+
+    const char *what = sdk >= 30
+        ? "All files access"
+        : "READ_EXTERNAL_STORAGE";
+
+    if (!ok) {
+        LOG("[RED] NSP: configured NSP files are outside the app's "
+            "private storage, but %s has not been granted. "
+            "The game will not start until permission is granted.",
+            what);
+
+        open_access_page(act, sdk);
+        return 0;
+    }
+
+    if (ok < 0) {
+        LOG("[RED] NSP: could not determine %s permission; "
+            "continuing with normal file validation.", what);
+    }
+
+    return 1;
+}
 static char *nsp_trim(char *s) {
     while (*s == ' ' || *s == '\t') s++;
     char *e = s + strlen(s);
@@ -1515,7 +1640,11 @@ static int nsp_resolve_file(const char *path, char *out, size_t out_n) {
 
 // Read the per-APK NSP configuration. A missing or incomplete configuration
 // creates a template and deliberately stops before starting the host.
-static int nsp_config_load(const char *config_path) {
+static int nsp_config_load(
+    const char *config_path,
+    ANativeActivity *act,
+    int sdk
+) {
     char base[NSP_CFG_PATH_MAX] = "";
     char update[NSP_CFG_PATH_MAX] = "";
     char dlcs[NSP_CFG_MAX_DLC][NSP_CFG_PATH_MAX];
@@ -1595,14 +1724,19 @@ static int nsp_config_load(const char *config_path) {
     }
     fclose(f);
 
-    if (!*base) {
-        LOG("[RED] NSP config: BASE is empty. Fill in %s and restart.",
-            config_path);
-        return -1;
-    }
+if (!*base) {
+    LOG("[RED] NSP config: BASE is empty. Fill in %s and restart.",
+        config_path);
+    return -1;
+}
 
-    char resolved_base[NSP_CFG_PATH_MAX];
-    char resolved_update[NSP_CFG_PATH_MAX];
+// Check Android storage permission BEFORE realpath/stat.
+// Otherwise, Android may deny access before the permission page opens.
+if (!nsp_storage_accessible(act, sdk, base, update, dlcs, ndlc))
+    return -1;
+
+char resolved_base[NSP_CFG_PATH_MAX];
+char resolved_update[NSP_CFG_PATH_MAX];
 
     if (nsp_resolve_file(base, resolved_base, sizeof resolved_base))
         return -1;
@@ -1799,11 +1933,11 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
 
-    snprintf(p, sizeof p, "%s/nsp.conf", g_root);
-    if (nsp_config_load(p)) {
-        g_quit = 1;
-        return;
-    }
+snprintf(p, sizeof p, "%s/nsp.conf", g_root);
+if (nsp_config_load(p, act, sdk)) {
+    g_quit = 1;
+    return;
+}
     select_game_language(env);
     { const char *e = getenv("DM_MENU_BUTTON"); if (e && *e && !atoi(e)) { atomic_store(&g_menu_btn, 0); LOG("[overlay] DM_MENU_BUTTON=0: no menu button (Back opens the menu)"); } }
 #ifdef DM_RELEASE

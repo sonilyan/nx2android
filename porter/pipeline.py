@@ -1247,6 +1247,7 @@ class Port:
         nsp.run(
             [
                 javac,
+                '-encoding', 'UTF-8',
                 '-source', '8',
                 '-target', '8',
                 '-classpath', platform,

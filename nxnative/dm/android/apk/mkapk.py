@@ -62,19 +62,26 @@ MANIFEST = ('manifest', [(False, 'package', PKG), (True, 'versionCode', ARGS.ver
     ('uses-permission', [(True, 'name', 'android.permission.READ_EXTERNAL_STORAGE'), (True, 'maxSdkVersion', 29)], []),
     ('application', [(True, 'label', LABEL)] + ([(True, 'icon', ('ref', ICON_ID))] if ARGS.icon else []) + [(True, 'hasCode', bool(ARGS.dex)), (True, 'debuggable', not ARGS.release), (True, 'isGame', True), (True, 'extractNativeLibs', True),
         (True, 'requestLegacyExternalStorage', True),
-        (True, 'appCategory', 0),   # a game (appCategory game = 0, and the older isGame): Android's game mode and game dashboard, and the device maker's game tools, apply to it
-        # no predictive back: from target SDK 36 the system takes the back gesture itself and finishes the activity, which ends the game (front_android.c on_destroy), without
-        # dispatching KEYCODE_BACK; opted out, the gesture comes as the Back key, which opens the front end's menu
+        (True, 'appCategory', 0),
         (True, 'enableOnBackInvokedCallback', False)], ([
-        # #294: opt in only with the matching native performance policy; this mode replaces OEM interventions.
         ('meta-data', [(True, 'name', 'android.game_mode_config'), (True, 'resource', ('ref', GAME_MODE_ID))], []),
-        ('meta-data', [(True, 'name', 'com.android.app.gamemode.performance.enabled'), (True, 'value', True)], []),   # Android 12, before XML config
+        ('meta-data', [(True, 'name', 'com.android.app.gamemode.performance.enabled'), (True, 'value', True)], []),
         ] if ARGS.game_mode_performance else []) + [
+        # Main game activity
         ('activity', [(True, 'name', ARGS.activity), (True, 'exported', True), (True, 'configChanges', ('hex', CONFIG_CHANGES))] + ([(True, 'screenOrientation', 6)] if ARGS.landscape else []), [
             ('meta-data', [(True, 'name', 'android.app.lib_name'), (True, 'value', LIB)], []),
             ('intent-filter', [], [
                 ('action', [(True, 'name', 'android.intent.action.MAIN')], []),
-                ('category', [(True, 'name', 'android.intent.category.LAUNCHER')], [])])])])])
+                ('category', [(True, 'name', 'android.intent.category.LAUNCHER')], [])])]),
+
+        # NSP settings activity, launched by the dynamic launcher shortcut
+        ('activity', [
+            (True, 'name', 'org.nx2a.NspSettingsActivity'),
+            (True, 'label', 'NSP Settings'),
+            (True, 'exported', True)
+        ], [])
+    ])])
+
 
 def axml(root):
     # string pool: attribute names that carry resource IDs come first, in resource-map order

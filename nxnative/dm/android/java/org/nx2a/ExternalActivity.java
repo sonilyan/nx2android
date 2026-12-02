@@ -58,6 +58,7 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        NspSettingsActivity.publishShortcut(this);
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             try { pad = new OriginalPad(); } catch (IOException e) { android.util.Log.w("nx2a-dual", "original overlay unavailable", e); }
         }

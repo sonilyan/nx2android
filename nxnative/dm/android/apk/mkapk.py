@@ -67,14 +67,35 @@ MANIFEST = ('manifest', [(False, 'package', PKG), (True, 'versionCode', ARGS.ver
         ('meta-data', [(True, 'name', 'android.game_mode_config'), (True, 'resource', ('ref', GAME_MODE_ID))], []),
         ('meta-data', [(True, 'name', 'com.android.app.gamemode.performance.enabled'), (True, 'value', True)], []),
         ] if ARGS.game_mode_performance else []) + [
-        # Main game activity
-        ('activity', [(True, 'name', ARGS.activity), (True, 'exported', True), (True, 'configChanges', ('hex', CONFIG_CHANGES))] + ([(True, 'screenOrientation', 6)] if ARGS.landscape else []), [
-            ('meta-data', [(True, 'name', 'android.app.lib_name'), (True, 'value', LIB)], []),
+        # Ordinary Java launcher. It decides whether to show NSP settings
+        # or start the actual NativeActivity.
+        ('activity', [
+            (True, 'name', 'org.nx2a.LauncherActivity'),
+            (True, 'exported', True)
+        ], [
+            ('meta-data', [
+                (True, 'name', 'org.nx2a.GAME_ACTIVITY'),
+                (True, 'value', ARGS.activity)
+            ], []),
             ('intent-filter', [], [
                 ('action', [(True, 'name', 'android.intent.action.MAIN')], []),
-                ('category', [(True, 'name', 'android.intent.category.LAUNCHER')], [])])]),
+                ('category', [(True, 'name', 'android.intent.category.LAUNCHER')], [])
+            ])
+        ]),
 
-        # NSP settings activity, launched by the dynamic launcher shortcut
+        # Actual game NativeActivity. Only launched internally by LauncherActivity.
+        ('activity', [
+            (True, 'name', ARGS.activity),
+            (True, 'exported', False),
+            (True, 'configChanges', ('hex', CONFIG_CHANGES))
+        ] + ([(True, 'screenOrientation', 6)] if ARGS.landscape else []), [
+            ('meta-data', [
+                (True, 'name', 'android.app.lib_name'),
+                (True, 'value', LIB)
+            ], [])
+        ]),
+
+        # NSP settings activity, launched by the dynamic launcher shortcut.
         ('activity', [
             (True, 'name', 'org.nx2a.NspSettingsActivity'),
             (True, 'label', 'NSP Settings'),

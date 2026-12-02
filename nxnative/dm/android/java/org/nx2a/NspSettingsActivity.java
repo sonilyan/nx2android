@@ -534,20 +534,16 @@ public class NspSettingsActivity extends Activity {
                 "NSP configuration saved",
                 Toast.LENGTH_LONG).show();
 
-            // Only restart the game when settings were opened
-            // automatically during the first launch.
-            if (getIntent().getBooleanExtra(
-                    EXTRA_LAUNCH_GAME, false)) {
+// Automatically launch the game after first-time configuration.
+if (getIntent().getBooleanExtra(
+        EXTRA_LAUNCH_GAME, false)) {
 
-                Intent game = new Intent(
-                    this,
-                    GameActivity.class
-                );
+    if (!LauncherActivity.launchGame(this)) {
+        return;
+    }
+}
 
-                startActivity(game);
-            }
-
-            finish();
+finish();
 
         } catch (Exception e) {
             Toast.makeText(this,

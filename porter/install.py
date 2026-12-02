@@ -200,8 +200,7 @@ def install(apk, data, adb_exe, serial=None, replace_signer=False, romfs_at=None
         if apk_only:
             if replace_signer: raise BuildError('--apk-only cannot be combined with --replace-signer (which may uninstall the app and delete its data)')
             if romfs_at is not None or romfs_push: raise BuildError('--apk-only cannot be combined with --romfs-at or --romfs-push')
-            if not adb.installed(man['package']): raise BuildError(f"{man['package']} is not installed: install the port normally before using --apk-only")
-            say('APK-only mode: game data files will be skipped; configuration files will still be updated')
+            say('APK-only mode: RomFS, AOC and NSP container files will be skipped; all other files will be updated')
         if container:
             source = f'[ROMFS container] app will read {container.get("base_name") or container["base"]}'
             if container.get('merged'): source += ' (merged base/update container)'
@@ -264,8 +263,19 @@ def install(apk, data, adb_exe, serial=None, replace_signer=False, romfs_at=None
             if push := sum(rom[r] for r in missing + other + changed):
                 if adb.same_volume('/sdcard', target): need += push
                 elif (tfree := adb.free_bytes(target)) is not None and push > tfree: raise BuildError(f'{target}\'s volume has {tfree / 2**30:.1f} GB free; the RomFS needs {push / 2**30:.1f} GB more')
-        else: need = 0 if apk_only else man['bytes'] - sum(have.values())
-        if not apk_only and free is not None and need > free:
+        elif apk_only:
+            excluded_parts = {datapack.ROMFS, 'aoc', 'container'}
+            need = sum(
+                p.stat().st_size
+                for top in data.iterdir()
+                if top.name not in excluded_parts
+                for p in (top.rglob('*') if top.is_dir() else [top])
+                if p.is_file()
+            )
+        else:
+            need = man['bytes'] - sum(have.values())
+
+        if free is not None and need > free:
             raise BuildError(f'the device has {free / 2**30:.1f} GB free; the game needs {need / 2**30:.1f} GB more')
         if target and not replace_signer and adb.installed(man['package']):
             PROG.set(step='granting the app All files access')
@@ -292,12 +302,9 @@ def install(apk, data, adb_exe, serial=None, replace_signer=False, romfs_at=None
             have = adb.remote_sizes(files)
         PROG.set(step='pushing configuration files' if apk_only else 'pushing the game data')
 
-        # APK-only: skip game data parts, but still update env.txt, mods and other configuration files.
-        excluded_parts = set((man.get('parts') or {}).keys()) if apk_only else set()
-        if apk_only and container:
-            excluded_parts.add('container')
-        if apk_only:
-            excluded_parts.update((datapack.ROMFS, 'aoc', 'container', 'sysdata'))
+        # APK-only: skip only RomFS, AOC and NSP/XCI container files.
+        # All other game files and configuration files are still pushed.
+        excluded_parts = {datapack.ROMFS, 'aoc', 'container'} if apk_only else set()
         pushed = dict(
             skip=(datapack.MANIFEST,) + (('env.txt',) if target else ()),
             exclude=tuple(excluded_parts) + ((datapack.ROMFS,) if target and datapack.ROMFS not in excluded_parts else ())
